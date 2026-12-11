@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Editor - Estúdio de Escrita</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="editor-top-bar">
+    <button id="backHomeBtn" class="icon-btn">← Início</button>
+    <div class="book-meta-top">
+      <span id="headerBookTitle" class="truncate-title">Título do Livro</span>
+      <span id="saveStatus" class="save-indicator">Salvo automaticamente</span>
+    </div>
+    <div class="mode-switch">
+      <button id="readModeBtn" class="mode-btn">Ler</button>
+      <button id="editModeBtn" class="mode-btn active">Editar</button>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <div class="chapter-controls">
+      <select id="chapterSelect" title="Selecionar Capítulo"></select>
+      <button id="addChapterBtn" class="small-btn" title="Novo Capítulo">+ Cap</button>
+      <button id="delChapterBtn" class="small-btn danger" title="Excluir Capítulo">🗑️</button>
+    </div>
+    <div class="tools-right">
+      <button id="editBookMetaBtn" class="tool-btn" title="Editar Capa, Título e Publicação">⚙️ Livro</button>
+      <button id="timerToggleBtn" class="tool-btn" title="Cronômetro">⏱️ <span id="timerDisplay">00:00:00</span></button>
+      <button id="stylePanelBtn" class="tool-btn" title="Aparência e Temas">Aa</button>
+      <button id="researchPanelBtn" class="tool-btn" title="Pesquisa Online">🌐</button>
+    </div>
+  </div>
+
+  <!-- Drawer de Personalização e Temas -->
+  <div id="styleDrawer" class="drawer hidden">
+    <div class="drawer-grid">
+      <div class="control-group">
+        <label>Tamanho da Fonte: <span id="fontSizeVal">18px</span></label>
+        <input type="range" id="fontSizeRange" min="14" max="28" value="18">
+      </div>
+      <div class="control-group">
+        <label>Recuo de Parágrafo: <span id="indentVal">24px</span></label>
+        <input type="range" id="indentRange" min="0" max="60" step="4" value="24">
+      </div>
+      <div class="control-group">
+        <label>Espaçamento Linhas: <span id="lineHeightVal">1.6</span></label>
+        <input type="range" id="lineHeightRange" min="1.2" max="2.4" step="0.1" value="1.6">
+      </div>
+      <div class="control-group">
+        <label>Fonte</label>
+        <select id="fontFamilySelect">
+          <option value="Georgia, serif">Serifa (Livro Clássico)</option>
+          <option value="-apple-system, BlinkMacSystemFont, sans-serif">Sem Serifa (Moderna)</option>
+          <option value="'Courier New', monospace">Máquina de Escrever</option>
+        </select>
+      </div>
+      <div class="control-group">
+        <label>Alinhamento</label>
+        <select id="textAlignSelect">
+          <option value="left">Esquerda</option>
+          <option value="justify">Justificado</option>
+        </select>
+      </div>
+      <div class="control-group">
+        <label>Tema de Fundo</label>
+        <select id="themeSelect">
+          <option value="dark">Escuro (Noturno)</option>
+          <option value="sepia">Sépia (Papel)</option>
+          <option value="light">Claro (Branco)</option>
+          <option value="custom">🎨 Personalizado...</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Controles de Cores Personalizadas -->
+    <div id="customThemeBox" class="custom-theme-box hidden">
+      <div class="color-picker-item">
+        <label for="customBgColor">Fundo</label>
+        <input type="color" id="customBgColor" value="#12101c">
+      </div>
+      <div class="color-picker-item">
+        <label for="customSurfaceColor">Barras / Menus</label>
+        <input type="color" id="customSurfaceColor" value="#1d1a2e">
+      </div>
+      <div class="color-picker-item">
+        <label for="customTextColor">Cor do Texto</label>
+        <input type="color" id="customTextColor" value="#f0eefc">
+      </div>
+      <div class="color-picker-item">
+        <label for="customAccentColor">Cor Destaque</label>
+        <input type="color" id="customAccentColor" value="#8b5cf6">
+      </div>
+      <button id="resetCustomThemeBtn" class="mini-btn">Padrão</button>
+    </div>
+  </div>
+
+  <!-- Drawer de Pesquisa Rápida Online -->
+  <div id="researchDrawer" class="drawer hidden">
+    <div class="research-header">
+      <strong>Pesquisa Rápida Online</strong>
+      <button id="closeResearchBtn" class="close-btn">&times;</button>
+    </div>
+    <div class="research-bar">
+      <input type="text" id="onlineQueryInput" placeholder="Buscar sinônimo, significado ou fato...">
+      <select id="searchEngineSelect">
+        <option value="wiki">Wikipédia</option>
+        <option value="dicio">Dicionário</option>
+        <option value="google">Google</option>
+      </select>
+      <button id="runOnlineSearchBtn" class="primary-btn">Buscar</button>
+    </div>
+    <div id="researchResults" class="research-results">
+      Digite um termo acima para consultar definições na hora sem sair do livro.
+    </div>
+  </div>
+
+  <!-- Área Principal de Escrita e Leitura -->
+  <main class="workspace">
+    <div id="publicReaderBanner" class="public-reader-banner hidden">
+      <span>📖 Modo Leitura Pública — Autor: <strong id="readerAuthorName">Anônimo</strong></span>
+    </div>
+    <input type="text" id="chapterTitleInput" class="chapter-title-input" placeholder="Título do Capítulo">
+    <div id="editorSurface" class="writing-surface" contenteditable="true" data-placeholder="Comece a escrever sua história aqui..."></div>
+    <div id="readerSurface" class="reading-surface hidden"></div>
+  </main>
+
+  <!-- Modal Editar Detalhes do Livro dentro do Editor -->
+  <div id="editorMetaModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>Detalhes do Livro</h2>
+        <button id="closeEditorMetaBtn" class="close-btn">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label>Capa do Livro</label>
+        <div class="cover-upload">
+          <input type="file" id="edBookCoverInput" accept="image/*">
+          <div id="edCoverPreview" class="cover-preview">
+            <span>Toque para alterar a capa</span>
+          </div>
+        </div>
+        <button type="button" id="edRemoveCoverBtn" class="mini-btn hidden" style="margin-top:6px;">Remover capa</button>
+
+        <label for="edBookTitleInput">Título do Livro</label>
+        <input type="text" id="edBookTitleInput">
+
+        <label for="edBookAuthorInput">Nome do Autor</label>
+        <input type="text" id="edBookAuthorInput" placeholder="Seu nome ou pseudônimo">
+
+        <label for="edBookDescInput">Sinopse / Descrição</label>
+        <textarea id="edBookDescInput" rows="3"></textarea>
+
+        <div class="toggle-row">
+          <div>
+            <strong>Solicitar Publicação</strong>
+            <p class="hint" style="margin:2px 0 0 0;">Envia o livro para revisão manual do moderador.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="edBookPublicToggle">
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelEditorMetaBtn" class="secondary-btn">Cancelar</button>
+        <button id="saveEditorMetaBtn" class="primary-btn">Salvar Alterações</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rodapé de Estatísticas -->
+  <footer class="stats-footer">
+    <div class="stat-item"><strong id="chapterWordCount">0</strong> palavras no cap.</div>
+    <div class="stat-item"><strong id="totalChaptersCount">1</strong> capítulo(s)</div>
+    <div class="stat-item"><strong id="bookWordCount">0</strong> no livro</div>
+    <div class="timer-controls" id="footerTimerControls">
+      <button id="startPauseTimerBtn" class="mini-btn">▶</button>
+      <button id="resetTimerBtn" class="mini-btn">↺</button>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

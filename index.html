@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Estúdio de Escrita</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top-bar">
+    <div class="brand">
+      <h1>Estúdio</h1>
+      <span id="totalBooksBadge" class="badge">0 obras</span>
+    </div>
+    <div class="header-actions">
+      <button id="openModBtn" class="icon-btn hidden" title="Painel do Moderador">🛡️</button>
+      <button id="openBackupBtn" class="icon-btn" title="Backup, Nuvem e Moderador">☁️</button>
+      <button id="openScheduleBtn" class="icon-btn" title="Rotina de Escrita">⏰</button>
+      <button id="openNewBookBtn" class="primary-btn">+ Novo Livro</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Abas: Meus Livros vs Biblioteca Pública -->
+    <div class="tabs-bar">
+      <button id="tabMyBooks" class="tab-btn active">📚 Meus Livros</button>
+      <button id="tabPublicBooks" class="tab-btn">🌍 Livros Públicos</button>
+    </div>
+
+    <div class="search-box">
+      <span class="search-icon">🔍</span>
+      <input type="text" id="searchInput" placeholder="Buscar obra por título, autor ou sinopse...">
+    </div>
+
+    <!-- Lista Meus Livros -->
+    <section id="myBooksSection">
+      <div id="booksList" class="books-scroll-list"></div>
+      <div id="emptyState" class="empty-state hidden">
+        <div class="empty-icon">📖</div>
+        <h3>Nenhum livro encontrado</h3>
+        <p>Toque em "+ Novo Livro" para começar sua história.</p>
+      </div>
+    </section>
+
+    <!-- Lista Livros Públicos -->
+    <section id="publicBooksSection" class="hidden">
+      <div class="public-info-banner">
+        <span>🌍 Explore obras aprovadas e publicadas.</span>
+        <button id="refreshPublicBtn" class="mini-btn">↻ Atualizar</button>
+      </div>
+      <div id="publicBooksList" class="books-scroll-list"></div>
+      <div id="publicEmptyState" class="empty-state hidden">
+        <div class="empty-icon">🌐</div>
+        <h3>Nenhum livro público aprovado ainda</h3>
+        <p>Publique uma das suas obras e aprove no painel de moderador (🛡️) ou conecte a nuvem (☁️).</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal Criar / Editar Livro -->
+  <div id="newBookModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 id="bookModalTitle">Novo Livro</h2>
+        <button id="closeNewBookBtn" class="close-btn">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label>Capa do Livro (Opcional)</label>
+        <div class="cover-upload">
+          <input type="file" id="bookCoverInput" accept="image/*">
+          <div id="coverPreview" class="cover-preview">
+            <span>Toque para escolher imagem</span>
+          </div>
+        </div>
+        <button type="button" id="removeCoverBtn" class="mini-btn hidden" style="margin-top:6px;">Remover capa</button>
+
+        <label for="bookTitleInput">Nome do Livro</label>
+        <input type="text" id="bookTitleInput" placeholder="Ex: Crônicas da Lua Vermelha">
+
+        <label for="bookAuthorInput">Nome do Autor (para livros públicos)</label>
+        <input type="text" id="bookAuthorInput" placeholder="Seu pseudônimo ou nome">
+
+        <label for="bookDescInput">Descrição / Sinopse (Opcional)</label>
+        <textarea id="bookDescInput" rows="3" placeholder="Sobre o que é esta história?"></textarea>
+
+        <div class="toggle-row">
+          <div>
+            <strong>Solicitar Publicação</strong>
+            <p class="hint" style="margin:2px 0 0 0;">Envia o livro para revisão manual do moderador antes de ficar público.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="bookPublicToggle">
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelNewBookBtn" class="secondary-btn">Cancelar</button>
+        <button id="createBookBtn" class="primary-btn">Salvar Livro</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Painel do Moderador -->
+  <div id="moderatorModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>🛡️ Verificação Manual (Moderador)</h2>
+        <button id="closeModBtn" class="close-btn">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">Aprove ou recuse livros enviados para publicação. Apenas obras aprovadas ficam visíveis na aba Públicos.</p>
+        <div id="modPendingList" class="mod-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Rotina de Escrita -->
+  <div id="scheduleModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>Rotina de Escrita</h2>
+        <button id="closeScheduleBtn" class="close-btn">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">Defina dias e horários da semana para receber lembretes no dispositivo.</p>
+        <div class="notif-status-box">
+          <span id="notifStatusText">Permissão de notificação: Verificando...</span>
+          <button id="requestNotifBtn" class="mini-btn">Ativar Avisos</button>
+        </div>
+        <div class="schedule-form">
+          <select id="daySelect">
+            <option value="1">Segunda-feira</option>
+            <option value="2">Terça-feira</option>
+            <option value="3">Quarta-feira</option>
+            <option value="4">Quinta-feira</option>
+            <option value="5">Sexta-feira</option>
+            <option value="6">Sábado</option>
+            <option value="0">Domingo</option>
+          </select>
+          <input type="time" id="timeInput" value="20:00">
+          <button id="addScheduleBtn" class="primary-btn">Adicionar</button>
+        </div>
+        <ul id="scheduleList" class="schedule-list"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Backup, Nuvem Online e Acesso Moderador -->
+  <div id="backupModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>☁️ Nuvem, Backup & Moderador</h2>
+        <button id="closeBackupBtn" class="close-btn">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">Seus livros atuais estão protegidos localmente. Conecte o banco gratuito (Firebase) e ative seu acesso de moderador abaixo.</p>
+
+        <div class="cloud-box">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <strong>Status Online:</strong>
+            <span id="cloudStatusBadge" class="badge">Modo Local</span>
+          </div>
+          <label for="firebaseUrlInput">URL do Firebase Realtime Database</label>
+          <input type="text" id="firebaseUrlInput" placeholder="https://seu-projeto-default-rtdb.firebaseio.com">
+          <button id="saveCloudConfigBtn" class="primary-btn" style="width:100%; margin-top:8px;">Conectar & Sincronizar Agora</button>
+        </div>
+
+        <div class="cloud-box" style="margin-top:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong>🛡️ Acesso de Moderador</strong>
+            <span id="modStatusBadge" class="badge">Desativado</span>
+          </div>
+          <p class="hint" style="margin-bottom:6px;">Defina ou digite sua senha secreta de moderador para liberar o botão 🛡️ de aprovação de livros.</p>
+          <input type="password" id="modPinInput" placeholder="Digite sua senha de moderador">
+          <button id="toggleModModeBtn" class="secondary-btn" style="width:100%; margin-top:8px;">Ativar / Desativar Modo Moderador</button>
+        </div>
+
+        <hr style="border:none; border-top:1px solid var(--border); margin:16px 0;">
+
+        <strong>Backup Manual (Arquivo JSON)</strong>
+        <p class="hint">Salve um arquivo com todas as suas obras para nunca perder nada.</p>
+        <div style="display:flex; gap:8px; margin-top:8px;">
+          <button id="exportBackupBtn" class="secondary-btn" style="flex:1;">⬇️ Exportar Backup</button>
+          <label class="secondary-btn" style="flex:1; text-align:center; cursor:pointer; margin:0;">
+            ⬆️ Restaurar Backup
+            <input type="file" id="importBackupInput" accept=".json" style="display:none;">
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
