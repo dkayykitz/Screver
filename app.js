@@ -6,9 +6,10 @@ const PUBLIC_CACHE_KEY = 'meu_estudio_public_cache_v1';
 const MOD_ACTIVE_KEY = 'meu_estudio_mod_ativo_v1';
 const MOD_PIN_KEY = 'meu_estudio_mod_pin_v1';
 
-// URL padrão do Firebase Realtime Database e ID do vídeo do YouTube usado como chave do Moderador
+// URL padrão do Firebase Realtime Database para salvamento automático de livros e capítulos
 const DEFAULT_FIREBASE_URL = 'https://banco-de-dar-default-rtdb.firebaseio.com';
-const DEFAULT_MOD_VIDEO_ID = 'kYGu6tpyy-Q';
+// Chave exclusiva de acesso ao modo moderador (ID do vídeo do YouTube)
+const MOD_VIDEO_KEY = 'kYGu6tpyy-Q';
 
 const DAYS_MAP = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 
@@ -82,11 +83,10 @@ async function getExpectedModeratorVideoId() {
         if (val && typeof val === 'string' && val.trim()) {
           return val.trim();
         } else if (val === null) {
-          // Grava o ID padrão no Firebase caso ainda não exista lá
           await fetch(`${baseUrl}/config/mod_video_id.json`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(DEFAULT_MOD_VIDEO_ID)
+            body: JSON.stringify(MOD_VIDEO_KEY)
           });
         }
       }
@@ -94,7 +94,7 @@ async function getExpectedModeratorVideoId() {
       // Fallback offline
     }
   }
-  return localStorage.getItem(MOD_PIN_KEY) || DEFAULT_MOD_VIDEO_ID;
+  return localStorage.getItem(MOD_PIN_KEY) || MOD_VIDEO_KEY;
 }
 
 function getSchedules() {
@@ -192,28 +192,93 @@ function adjustColorBrightness(hex, amount) {
 applyGlobalThemeFromStorage();
 
 // ==========================================
-// SINCRONIZAÇÃO ONLINE (FIREBASE REST API)
+// SINCRONIZAÇÃO AUTOMÁTICA NO FIREBASE (LIVROS, ESCRITA E PÚBLICOS)
 // ==========================================
 async function syncBookToCloud(book) {
   const baseUrl = getCloudUrl();
-  if (!baseUrl) return;
+  if (!baseUrl || !book || !book.id) return false;
+
+  const payload = {
+    ...book,
+    reviewStatus: getReviewStatus(book)
+  };
+
   try {
+    // 1. Salva automaticamente TODO livro e o que está sendo escrito em `books/{id}.json`
+    const resPrivate = await fetch(`${baseUrl}/books/${encodeURIComponent(book.id)}.json`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    // 2. Se o livro solicitou publicação, também mantém na fila `public_books/{id}.json` para revisão do moderador
     if (book.isPublic) {
       await fetch(`${baseUrl}/public_books/${encodeURIComponent(book.id)}.json`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...book,
-          reviewStatus: getReviewStatus(book)
-        })
+        body: JSON.stringify(payload)
       });
     } else {
       await fetch(`${baseUrl}/public_books/${encodeURIComponent(book.id)}.json`, {
         method: 'DELETE'
       });
     }
+
+    return resPrivate.ok;
   } catch (err) {
     console.warn('Falha ao sincronizar com nuvem (modo offline ativo):', err);
+    return false;
+  }
+}
+
+async function deleteBookFromCloud(bookId) {
+  const baseUrl = getCloudUrl();
+  if (!baseUrl || !bookId) return;
+  try {
+    await Promise.all([
+      fetch(`${baseUrl}/books/${encodeURIComponent(bookId)}.json`, { method: 'DELETE' }),
+      fetch(`${baseUrl}/public_books/${encodeURIComponent(bookId)}.json`, { method: 'DELETE' })
+    ]);
+  } catch (err) {
+    console.warn('Falha ao remover livro da nuvem:', err);
+  }
+}
+
+// Recupera e mescla automaticamente os livros salvos no Firebase com os locais
+async function syncAllBooksFromCloud() {
+  const baseUrl = getCloudUrl();
+  const localBooks = getBooks();
+  if (!baseUrl) return localBooks;
+
+  try {
+    const res = await fetch(`${baseUrl}/books.json`);
+    if (!res.ok) return localBooks;
+    const data = await res.json();
+    if (!data || typeof data !== 'object') {
+      // Se o banco na nuvem ainda estiver vazio e houver livros locais, envia todos para a nuvem
+      for (const b of localBooks) {
+        await syncBookToCloud(b);
+      }
+      return localBooks;
+    }
+
+    const cloudBooks = Object.values(data).filter(b => b && b.id);
+    const map = new Map();
+
+    cloudBooks.forEach(b => map.set(b.id, b));
+    localBooks.forEach(localBook => {
+      const remoteBook = map.get(localBook.id);
+      if (!remoteBook || (localBook.updatedAt || 0) > (remoteBook.updatedAt || 0)) {
+        map.set(localBook.id, localBook);
+        syncBookToCloud(localBook);
+      }
+    });
+
+    const merged = Array.from(map.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    saveBooks(merged);
+    return merged;
+  } catch {
+    return localBooks;
   }
 }
 
@@ -311,7 +376,7 @@ if (document.getElementById('booksList')) {
   let activeTab = 'my';
   let loadedPublicBooks = [];
 
-  // Elementos Moderador
+  // Elementos Moderador (protegido exclusivamente pela chave do vídeo)
   const openModBtn = document.getElementById('openModBtn');
   const moderatorModal = document.getElementById('moderatorModal');
   const closeModBtn = document.getElementById('closeModBtn');
@@ -344,7 +409,7 @@ if (document.getElementById('booksList')) {
 
     const enteredRaw = modPinInput.value.trim();
     if (!enteredRaw) {
-      alert('Digite o ID ou cole o link do vídeo do YouTube para ativar o Modo Moderador.');
+      alert('Digite a chave de moderador.');
       return;
     }
 
@@ -356,13 +421,18 @@ if (document.getElementById('booksList')) {
       localStorage.setItem(MOD_ACTIVE_KEY, 'true');
       modPinInput.value = '';
       updateModeratorUI();
-      alert('Acesso de moderador liberado! Toque no escudo 🛡️ no topo.');
+      alert('Acesso de moderador liberado! Toque no escudo 🛡️ no topo para aprovar ou recusar livros.');
     } else {
-      alert('ID do vídeo incorreto. Verifique o link ou o código do vídeo.');
+      alert('Chave de moderador incorreta.');
     }
   });
 
   async function renderModeratorPanel() {
+    if (!isModeratorActive()) {
+      moderatorModal.classList.add('hidden');
+      return;
+    }
+
     modPendingList.innerHTML = '<p class="hint">Buscando envios...</p>';
     const allSubs = await fetchAllSubmissionsFromCloud();
 
@@ -415,6 +485,8 @@ if (document.getElementById('booksList')) {
   }
 
   async function updateBookModerationStatus(targetBook, newStatus) {
+    if (!isModeratorActive()) return;
+
     const updatedBook = {
       ...targetBook,
       isPublic: true,
@@ -437,6 +509,7 @@ if (document.getElementById('booksList')) {
   }
 
   openModBtn.addEventListener('click', () => {
+    if (!isModeratorActive()) return;
     moderatorModal.classList.remove('hidden');
     renderModeratorPanel();
   });
@@ -480,7 +553,7 @@ if (document.getElementById('booksList')) {
     emptyStateEl.classList.add('hidden');
 
     filtered.forEach(book => {
-      const totalWords = book.chapters.reduce((acc, ch) => acc + countWords(ch.content), 0);
+      const totalWords = (book.chapters || []).reduce((acc, ch) => acc + countWords(ch.content), 0);
       const card = document.createElement('div');
       card.className = 'book-card';
 
@@ -503,7 +576,7 @@ if (document.getElementById('booksList')) {
           </div>
           <p>${escapeHtml(book.description || 'Sem descrição.')}</p>
           <div class="book-stats-row">
-            <span>📑 ${book.chapters.length} cap.</span>
+            <span>📑 ${(book.chapters || []).length} cap.</span>
             <span>✍️ ${totalWords} palavras</span>
           </div>
         </div>
@@ -528,10 +601,8 @@ if (document.getElementById('booksList')) {
         if (confirm(`Deseja excluir "${book.title}"?`)) {
           const updated = getBooks().filter(item => item.id !== book.id);
           saveBooks(updated);
-          if (book.isPublic) {
-            await syncBookToCloud({ ...book, isPublic: false });
-          }
           renderBooks(searchInput.value);
+          await deleteBookFromCloud(book.id);
         }
       });
 
@@ -725,6 +796,7 @@ if (document.getElementById('booksList')) {
     closeBookModal();
     renderBooks(searchInput.value);
 
+    // Salva automaticamente o livro no Firebase Realtime Database
     if (savedBook) {
       await syncBookToCloud(savedBook);
     }
@@ -848,12 +920,10 @@ if (document.getElementById('booksList')) {
     localStorage.setItem(CLOUD_URL_KEY, url);
     updateCloudUI();
 
-    const publicLocalBooks = getBooks().filter(b => b.isPublic);
-    for (const b of publicLocalBooks) {
-      await syncBookToCloud(b);
-    }
+    await syncAllBooksFromCloud();
+    renderBooks(searchInput.value);
 
-    alert('Conectado ao Firebase e obras públicas sincronizadas!');
+    alert('Conectado ao Firebase e todos os seus livros foram sincronizados!');
   });
 
   exportBackupBtn.addEventListener('click', () => {
@@ -871,21 +941,24 @@ if (document.getElementById('booksList')) {
     URL.revokeObjectURL(url);
   });
 
-  importBackupInput.addEventListener('change', (e) => {
+  importBackupInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const data = JSON.parse(reader.result);
         if (Array.isArray(data.books)) {
           saveBooks(data.books);
+          for (const b of data.books) {
+            await syncBookToCloud(b);
+          }
         }
         if (Array.isArray(data.schedules)) {
           saveSchedules(data.schedules);
         }
         renderBooks(searchInput.value);
-        alert('Backup restaurado com sucesso!');
+        alert('Backup restaurado e sincronizado com o Firebase!');
         backupModal.classList.add('hidden');
       } catch {
         alert('Arquivo JSON inválido.');
@@ -894,9 +967,12 @@ if (document.getElementById('booksList')) {
     reader.readAsText(file);
   });
 
-  // Inicializa página inicial
+  // Inicializa página inicial e puxa livros do Firebase automaticamente
   updateModeratorUI();
   renderBooks();
+  syncAllBooksFromCloud().then(() => {
+    renderBooks(searchInput.value);
+  });
   startScheduleWatcher();
 }
 
@@ -1125,7 +1201,7 @@ if (document.getElementById('editorSurface')) {
     }
   });
 
-  // Capítulos e Salvamento
+  // Capítulos e Salvamento Automático (Local + Firebase)
   function renderChapterSelector() {
     chapterSelect.innerHTML = '';
     currentBook.chapters.forEach((ch, idx) => {
@@ -1156,7 +1232,7 @@ if (document.getElementById('editorSurface')) {
     bookWordCount.textContent = totalWords;
   }
 
-  function persistCurrentBook() {
+  async function persistCurrentBook() {
     if (isPublicReadOnly) return;
     currentBook.updatedAt = Date.now();
     const idx = allBooks.findIndex(b => b.id === currentBook.id);
@@ -1164,17 +1240,17 @@ if (document.getElementById('editorSurface')) {
       allBooks[idx] = currentBook;
       saveBooks(allBooks);
     }
-    saveStatus.textContent = 'Salvo';
-    if (currentBook.isPublic) {
-      syncBookToCloud(currentBook);
-    }
+
+    saveStatus.textContent = 'Sincronizando...';
+    const synced = await syncBookToCloud(currentBook);
+    saveStatus.textContent = synced ? 'Salvo na nuvem ✓' : 'Salvo no aparelho (offline)';
   }
 
   function scheduleAutoSave() {
     if (isPublicReadOnly) return;
     saveStatus.textContent = 'Salvando...';
     clearTimeout(saveTimeout);
-    saveTimeout = setTimeout(persistCurrentBook, 600);
+    saveTimeout = setTimeout(persistCurrentBook, 700);
   }
 
   chapterTitleInput.addEventListener('input', () => {
@@ -1196,7 +1272,7 @@ if (document.getElementById('editorSurface')) {
     loadChapter(Number(chapterSelect.value));
   });
 
-  addChapterBtn.addEventListener('click', () => {
+  addChapterBtn.addEventListener('click', async () => {
     if (isPublicReadOnly) return;
     const nextNum = currentBook.chapters.length + 1;
     currentBook.chapters.push({
@@ -1205,10 +1281,10 @@ if (document.getElementById('editorSurface')) {
       content: ''
     });
     loadChapter(currentBook.chapters.length - 1);
-    persistCurrentBook();
+    await persistCurrentBook();
   });
 
-  delChapterBtn.addEventListener('click', () => {
+  delChapterBtn.addEventListener('click', async () => {
     if (isPublicReadOnly) return;
     if (currentBook.chapters.length <= 1) {
       alert('O livro precisa ter pelo menos um capítulo.');
@@ -1218,7 +1294,7 @@ if (document.getElementById('editorSurface')) {
       currentBook.chapters.splice(currentChapterIndex, 1);
       const nextIdx = Math.max(0, currentChapterIndex - 1);
       loadChapter(nextIdx);
-      persistCurrentBook();
+      await persistCurrentBook();
     }
   });
 
@@ -1312,7 +1388,6 @@ if (document.getElementById('editorSurface')) {
     currentBook.author = edBookAuthorInput.value.trim() || 'Autor Anônimo';
     currentBook.description = edBookDescInput.value.trim();
     currentBook.cover = tempEdCover;
-    const wasPublic = currentBook.isPublic;
     currentBook.isPublic = edBookPublicToggle.checked;
 
     if (currentBook.isPublic) {
@@ -1322,15 +1397,12 @@ if (document.getElementById('editorSurface')) {
     }
 
     headerBookTitle.textContent = currentBook.title;
-    persistCurrentBook();
-    if (wasPublic && !currentBook.isPublic) {
-      await syncBookToCloud(currentBook);
-    }
+    await persistCurrentBook();
     editorMetaModal.classList.add('hidden');
   });
 
-  backHomeBtn.addEventListener('click', () => {
-    persistCurrentBook();
+  backHomeBtn.addEventListener('click', async () => {
+    await persistCurrentBook();
     window.location.href = 'index.html';
   });
 
