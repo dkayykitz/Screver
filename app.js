@@ -204,14 +204,12 @@ async function syncBookToCloud(book) {
   };
 
   try {
-    // 1. Salva automaticamente TODO livro e o que está sendo escrito em `books/{id}.json`
     const resPrivate = await fetch(`${baseUrl}/books/${encodeURIComponent(book.id)}.json`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
 
-    // 2. Se o livro solicitou publicação, também mantém na fila `public_books/{id}.json` para revisão do moderador
     if (book.isPublic) {
       await fetch(`${baseUrl}/public_books/${encodeURIComponent(book.id)}.json`, {
         method: 'PUT',
@@ -244,7 +242,6 @@ async function deleteBookFromCloud(bookId) {
   }
 }
 
-// Recupera e mescla automaticamente os livros salvos no Firebase com os locais
 async function syncAllBooksFromCloud() {
   const baseUrl = getCloudUrl();
   const localBooks = getBooks();
@@ -255,7 +252,6 @@ async function syncAllBooksFromCloud() {
     if (!res.ok) return localBooks;
     const data = await res.json();
     if (!data || typeof data !== 'object') {
-      // Se o banco na nuvem ainda estiver vazio e houver livros locais, envia todos para a nuvem
       for (const b of localBooks) {
         await syncBookToCloud(b);
       }
@@ -376,7 +372,6 @@ if (document.getElementById('booksList')) {
   let activeTab = 'my';
   let loadedPublicBooks = [];
 
-  // Elementos Moderador (protegido exclusivamente pela chave do vídeo)
   const openModBtn = document.getElementById('openModBtn');
   const moderatorModal = document.getElementById('moderatorModal');
   const closeModBtn = document.getElementById('closeModBtn');
@@ -516,7 +511,6 @@ if (document.getElementById('booksList')) {
 
   closeModBtn.addEventListener('click', () => moderatorModal.classList.add('hidden'));
 
-  // Modal Criar / Editar Livro
   const newBookModal = document.getElementById('newBookModal');
   const bookModalTitle = document.getElementById('bookModalTitle');
   const openNewBookBtn = document.getElementById('openNewBookBtn');
@@ -685,7 +679,6 @@ if (document.getElementById('booksList')) {
     renderPublicBooks(searchInput.value, true);
   });
 
-  // Upload e remoção de capa
   bookCoverInput.addEventListener('change', (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -796,13 +789,11 @@ if (document.getElementById('booksList')) {
     closeBookModal();
     renderBooks(searchInput.value);
 
-    // Salva automaticamente o livro no Firebase Realtime Database
     if (savedBook) {
       await syncBookToCloud(savedBook);
     }
   });
 
-  // Busca em tempo real
   searchInput.addEventListener('input', () => {
     if (activeTab === 'my') {
       renderBooks(searchInput.value);
@@ -811,7 +802,6 @@ if (document.getElementById('booksList')) {
     }
   });
 
-  // Modal Rotina de Escrita
   const openScheduleBtn = document.getElementById('openScheduleBtn');
   const scheduleModal = document.getElementById('scheduleModal');
   const closeScheduleBtn = document.getElementById('closeScheduleBtn');
@@ -886,7 +876,6 @@ if (document.getElementById('booksList')) {
     renderSchedules();
   });
 
-  // Modal Backup e Nuvem
   const openBackupBtn = document.getElementById('openBackupBtn');
   const backupModal = document.getElementById('backupModal');
   const closeBackupBtn = document.getElementById('closeBackupBtn');
@@ -967,7 +956,6 @@ if (document.getElementById('booksList')) {
     reader.readAsText(file);
   });
 
-  // Inicializa página inicial e puxa livros do Firebase automaticamente
   updateModeratorUI();
   renderBooks();
   syncAllBooksFromCloud().then(() => {
@@ -1019,7 +1007,6 @@ if (document.getElementById('editorSurface')) {
   const totalChaptersCount = document.getElementById('totalChaptersCount');
   const bookWordCount = document.getElementById('bookWordCount');
 
-  // Cronômetro
   const timerDisplay = document.getElementById('timerDisplay');
   const startPauseTimerBtn = document.getElementById('startPauseTimerBtn');
   const resetTimerBtn = document.getElementById('resetTimerBtn');
@@ -1055,7 +1042,6 @@ if (document.getElementById('editorSurface')) {
     startPauseTimerBtn.textContent = '▶';
   });
 
-  // Aparência e Temas
   const stylePanelBtn = document.getElementById('stylePanelBtn');
   const styleDrawer = document.getElementById('styleDrawer');
   const fontSizeRange = document.getElementById('fontSizeRange');
@@ -1160,7 +1146,6 @@ if (document.getElementById('editorSurface')) {
     researchDrawer.classList.add('hidden');
   });
 
-  // Pesquisa Online
   const researchPanelBtn = document.getElementById('researchPanelBtn');
   const researchDrawer = document.getElementById('researchDrawer');
   const closeResearchBtn = document.getElementById('closeResearchBtn');
@@ -1201,7 +1186,6 @@ if (document.getElementById('editorSurface')) {
     }
   });
 
-  // Capítulos e Salvamento Automático (Local + Firebase)
   function renderChapterSelector() {
     chapterSelect.innerHTML = '';
     currentBook.chapters.forEach((ch, idx) => {
@@ -1298,7 +1282,6 @@ if (document.getElementById('editorSurface')) {
     }
   });
 
-  // Alternar Modo Ler / Editar
   function setMode(mode) {
     if (mode === 'read') {
       readModeBtn.classList.add('active');
@@ -1320,7 +1303,6 @@ if (document.getElementById('editorSurface')) {
   readModeBtn.addEventListener('click', () => setMode('read'));
   editModeBtn.addEventListener('click', () => setMode('edit'));
 
-  // Modal Metadados do Livro no Editor
   const editorMetaModal = document.getElementById('editorMetaModal');
   const closeEditorMetaBtn = document.getElementById('closeEditorMetaBtn');
   const cancelEditorMetaBtn = document.getElementById('cancelEditorMetaBtn');
@@ -1406,7 +1388,6 @@ if (document.getElementById('editorSurface')) {
     window.location.href = 'index.html';
   });
 
-  // Inicialização do Editor / Leitor
   headerBookTitle.textContent = currentBook.title;
   loadEditorStyles();
   loadChapter(0);
