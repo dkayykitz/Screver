@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "config": {
+      ".read": true,
+      ".write": true
+    },
+    "notas": {
+      ".read": true,
+      ".write": true
+    }
+  }
+}
