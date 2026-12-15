@@ -123,11 +123,31 @@ function escapeHtml(str) {
 }
 
 function getReviewStatus(book) {
-  if (!book.isPublic) return 'private';
+  if (!book || !book.isPublic) return 'private';
   if (book.reviewStatus === 'approved' || book.reviewStatus === 'rejected') {
     return book.reviewStatus;
   }
   return 'pending';
+}
+
+function pickNewerBookVersion(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const timeA = Math.max(a.updatedAt || 0, a.reviewedAt || 0);
+  const timeB = Math.max(b.updatedAt || 0, b.reviewedAt || 0);
+  if (timeB > timeA) {
+    return { ...a, ...b };
+  }
+  if (timeA > timeB) {
+    return { ...b, ...a };
+  }
+  // Em caso de empate de timestamp, prioriza status explícito aprovado/recusado sobre pendente
+  const statusA = getReviewStatus(a);
+  const statusB = getReviewStatus(b);
+  if (statusB !== 'pending' && statusA === 'pending') {
+    return { ...a, ...b };
+  }
+  return { ...b, ...a };
 }
 
 // Aplica tema salvo em qualquer página (index ou editor)
@@ -261,12 +281,13 @@ async function syncAllBooksFromCloud() {
     const cloudBooks = Object.values(data).filter(b => b && b.id);
     const map = new Map();
 
-    cloudBooks.forEach(b => map.set(b.id, b));
+    cloudBooks.forEach(b => map.set(b.id, pickNewerBookVersion(map.get(b.id), b)));
     localBooks.forEach(localBook => {
-      const remoteBook = map.get(localBook.id);
+      const mergedItem = pickNewerBookVersion(map.get(localBook.id), localBook);
+      map.set(localBook.id, mergedItem);
+      const remoteBook = cloudBooks.find(cb => cb.id === localBook.id);
       if (!remoteBook || (localBook.updatedAt || 0) > (remoteBook.updatedAt || 0)) {
-        map.set(localBook.id, localBook);
-        syncBookToCloud(localBook);
+        syncBookToCloud(mergedItem);
       }
     });
 
@@ -279,41 +300,52 @@ async function syncAllBooksFromCloud() {
 }
 
 async function fetchAllSubmissionsFromCloud() {
-  const localSubmissions = getBooks().filter(b => b.isPublic);
+  const localSubmissions = getBooks().filter(b => b && b.id && b.isPublic);
+  const cachedSubmissions = getPublicCache().filter(b => b && b.id && b.isPublic);
   const baseUrl = getCloudUrl();
 
-  if (!baseUrl) {
-    return localSubmissions;
-  }
+  const map = new Map();
+  cachedSubmissions.forEach(b => map.set(b.id, pickNewerBookVersion(map.get(b.id), b)));
 
-  try {
-    const res = await fetch(`${baseUrl}/public_books.json`);
-    if (!res.ok) throw new Error('Erro HTTP');
-    const data = await res.json();
-    const cloudList = data ? Object.values(data).filter(b => b && b.isPublic) : [];
+  if (baseUrl) {
+    try {
+      const [pubRes, allBooksRes] = await Promise.all([
+        fetch(`${baseUrl}/public_books.json`),
+        fetch(`${baseUrl}/books.json`)
+      ]);
 
-    const map = new Map();
-    cloudList.forEach(b => map.set(b.id, b));
-    localSubmissions.forEach(b => {
-      const existing = map.get(b.id);
-      if (!existing || (b.updatedAt || 0) >= (existing.updatedAt || 0)) {
-        map.set(b.id, b);
+      if (pubRes.ok) {
+        const pubData = await pubRes.json();
+        const cloudPubList = pubData && typeof pubData === 'object'
+          ? Object.values(pubData).filter(b => b && b.id && b.isPublic)
+          : [];
+        cloudPubList.forEach(b => map.set(b.id, pickNewerBookVersion(map.get(b.id), b)));
       }
-    });
 
-    return Array.from(map.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  } catch {
-    const cached = getPublicCache();
-    const map = new Map();
-    cached.forEach(b => map.set(b.id, b));
-    localSubmissions.forEach(b => map.set(b.id, b));
-    return Array.from(map.values());
+      if (allBooksRes.ok) {
+        const allBooksData = await allBooksRes.json();
+        const cloudPublicFromBooks = allBooksData && typeof allBooksData === 'object'
+          ? Object.values(allBooksData).filter(b => b && b.id && b.isPublic)
+          : [];
+        cloudPublicFromBooks.forEach(b => map.set(b.id, pickNewerBookVersion(map.get(b.id), b)));
+      }
+    } catch {
+      // Usa cache e dados locais caso sem conexão
+    }
   }
+
+  localSubmissions.forEach(b => map.set(b.id, pickNewerBookVersion(map.get(b.id), b)));
+
+  const result = Array.from(map.values())
+    .filter(b => b && b.id && b.isPublic)
+    .sort((a, b) => Math.max(b.updatedAt || 0, b.reviewedAt || 0) - Math.max(a.updatedAt || 0, a.reviewedAt || 0));
+
+  savePublicCache(result);
+  return result;
 }
 
 async function fetchApprovedPublicBooks() {
   const all = await fetchAllSubmissionsFromCloud();
-  savePublicCache(all);
   return all.filter(b => getReviewStatus(b) === 'approved');
 }
 
@@ -422,13 +454,134 @@ if (document.getElementById('booksList')) {
     }
   });
 
+  function upsertLocalBook(updatedBook) {
+    const localBooks = getBooks();
+    const idx = localBooks.findIndex(b => b.id === updatedBook.id);
+    if (idx !== -1) {
+      localBooks[idx] = pickNewerBookVersion(localBooks[idx], updatedBook);
+    } else {
+      localBooks.unshift(updatedBook);
+    }
+    saveBooks(localBooks);
+  }
+
+  async function updateBookModerationStatus(targetBook, newStatus) {
+    if (!isModeratorActive()) return;
+
+    const now = Date.now();
+    const updatedBook = {
+      ...targetBook,
+      isPublic: true,
+      reviewStatus: newStatus,
+      reviewedAt: now,
+      updatedAt: Math.max(now, (targetBook.updatedAt || 0) + 1)
+    };
+
+    upsertLocalBook(updatedBook);
+    const currentCache = getPublicCache();
+    const cacheIdx = currentCache.findIndex(b => b.id === updatedBook.id);
+    if (cacheIdx !== -1) {
+      currentCache[cacheIdx] = updatedBook;
+    } else {
+      currentCache.unshift(updatedBook);
+    }
+    savePublicCache(currentCache);
+
+    renderBooks(searchInput.value);
+
+    await syncBookToCloud(updatedBook);
+
+    if (activeTab === 'public') {
+      loadedPublicBooks = await fetchApprovedPublicBooks();
+      renderPublicBooks(searchInput.value, false);
+    }
+  }
+
+  function buildModeratorCard(book, allSubs) {
+    const status = getReviewStatus(book);
+    const statusLabel =
+      status === 'approved' ? '<span class="badge public-badge">Aprovado</span>' :
+      status === 'rejected' ? '<span class="badge rejected-badge">Recusado</span>' :
+      '<span class="badge pending-badge">Pendente</span>';
+
+    const item = document.createElement('div');
+    item.className = 'mod-item';
+    item.innerHTML = `
+      <div class="mod-item-header">
+        <strong>${escapeHtml(book.title)}</strong>
+        ${statusLabel}
+      </div>
+      <div class="hint" style="margin-bottom:4px;">Autor: <strong>${escapeHtml(book.author || 'Anônimo')}</strong> • ${(book.chapters || []).length} cap.</div>
+      <p class="hint" style="margin:0;">${escapeHtml(book.description || 'Sem sinopse.')}</p>
+      <div class="mod-item-actions">
+        <button class="mini-btn" data-action="read">👁️ Ler</button>
+        <button class="mini-btn approve" data-action="approve">✓ Aprovar</button>
+        <button class="mini-btn reject" data-action="reject">✕ Recusar</button>
+      </div>
+    `;
+
+    item.querySelector('[data-action="read"]').addEventListener('click', () => {
+      savePublicCache(allSubs);
+      window.location.href = `editor.htm?id=${encodeURIComponent(book.id)}&mode=public`;
+    });
+
+    const approveBtn = item.querySelector('[data-action="approve"]');
+    const rejectBtn = item.querySelector('[data-action="reject"]');
+
+    approveBtn.addEventListener('click', async () => {
+      approveBtn.disabled = true;
+      rejectBtn.disabled = true;
+      const now = Date.now();
+      const nextBook = {
+        ...book,
+        isPublic: true,
+        reviewStatus: 'approved',
+        reviewedAt: now,
+        updatedAt: Math.max(now, (book.updatedAt || 0) + 1)
+      };
+      const updatedCard = buildModeratorCard(nextBook, allSubs);
+      item.replaceWith(updatedCard);
+      await updateBookModerationStatus(nextBook, 'approved');
+    });
+
+    rejectBtn.addEventListener('click', async () => {
+      approveBtn.disabled = true;
+      rejectBtn.disabled = true;
+      const now = Date.now();
+      const nextBook = {
+        ...book,
+        isPublic: true,
+        reviewStatus: 'rejected',
+        reviewedAt: now,
+        updatedAt: Math.max(now, (book.updatedAt || 0) + 1)
+      };
+      const updatedCard = buildModeratorCard(nextBook, allSubs);
+      item.replaceWith(updatedCard);
+      await updateBookModerationStatus(nextBook, 'rejected');
+    });
+
+    return item;
+  }
+
   async function renderModeratorPanel() {
     if (!isModeratorActive()) {
       moderatorModal.classList.add('hidden');
       return;
     }
 
-    modPendingList.innerHTML = '<p class="hint">Buscando envios...</p>';
+    const cachedSubs = getPublicCache();
+    const localSubs = getBooks().filter(b => b && b.id && b.isPublic);
+    if (cachedSubs.length > 0 || localSubs.length > 0) {
+      const quickMap = new Map();
+      cachedSubs.forEach(b => b && b.id && quickMap.set(b.id, pickNewerBookVersion(quickMap.get(b.id), b)));
+      localSubs.forEach(b => b && b.id && quickMap.set(b.id, pickNewerBookVersion(quickMap.get(b.id), b)));
+      const initialList = Array.from(quickMap.values()).sort((a, b) => Math.max(b.updatedAt || 0, b.reviewedAt || 0) - Math.max(a.updatedAt || 0, a.reviewedAt || 0));
+      modPendingList.innerHTML = '';
+      initialList.forEach(book => modPendingList.appendChild(buildModeratorCard(book, initialList)));
+    } else {
+      modPendingList.innerHTML = '<p class="hint">Buscando envios...</p>';
+    }
+
     const allSubs = await fetchAllSubmissionsFromCloud();
 
     if (allSubs.length === 0) {
@@ -438,69 +591,8 @@ if (document.getElementById('booksList')) {
 
     modPendingList.innerHTML = '';
     allSubs.forEach(book => {
-      const status = getReviewStatus(book);
-      const statusLabel =
-        status === 'approved' ? '<span class="badge public-badge">Aprovado</span>' :
-        status === 'rejected' ? '<span class="badge rejected-badge">Recusado</span>' :
-        '<span class="badge pending-badge">Pendente</span>';
-
-      const item = document.createElement('div');
-      item.className = 'mod-item';
-      item.innerHTML = `
-        <div class="mod-item-header">
-          <strong>${escapeHtml(book.title)}</strong>
-          ${statusLabel}
-        </div>
-        <div class="hint" style="margin-bottom:4px;">Autor: <strong>${escapeHtml(book.author || 'Anônimo')}</strong> • ${(book.chapters || []).length} cap.</div>
-        <p class="hint" style="margin:0;">${escapeHtml(book.description || 'Sem sinopse.')}</p>
-        <div class="mod-item-actions">
-          <button class="mini-btn" data-action="read">👁️ Ler</button>
-          <button class="mini-btn approve" data-action="approve">✓ Aprovar</button>
-          <button class="mini-btn reject" data-action="reject">✕ Recusar</button>
-        </div>
-      `;
-
-      item.querySelector('[data-action="read"]').addEventListener('click', () => {
-        savePublicCache(allSubs);
-        window.location.href = `editor.htm?id=${encodeURIComponent(book.id)}&mode=public`;
-      });
-
-      item.querySelector('[data-action="approve"]').addEventListener('click', async () => {
-        await updateBookModerationStatus(book, 'approved');
-        renderModeratorPanel();
-      });
-
-      item.querySelector('[data-action="reject"]').addEventListener('click', async () => {
-        await updateBookModerationStatus(book, 'rejected');
-        renderModeratorPanel();
-      });
-
-      modPendingList.appendChild(item);
+      modPendingList.appendChild(buildModeratorCard(book, allSubs));
     });
-  }
-
-  async function updateBookModerationStatus(targetBook, newStatus) {
-    if (!isModeratorActive()) return;
-
-    const updatedBook = {
-      ...targetBook,
-      isPublic: true,
-      reviewStatus: newStatus,
-      reviewedAt: Date.now()
-    };
-
-    const localBooks = getBooks();
-    const idx = localBooks.findIndex(b => b.id === targetBook.id);
-    if (idx !== -1) {
-      localBooks[idx] = updatedBook;
-      saveBooks(localBooks);
-    }
-
-    await syncBookToCloud(updatedBook);
-    renderBooks(searchInput.value);
-    if (activeTab === 'public') {
-      renderPublicBooks(searchInput.value, true);
-    }
   }
 
   openModBtn.addEventListener('click', () => {
@@ -605,8 +697,13 @@ if (document.getElementById('booksList')) {
   }
 
   async function renderPublicBooks(filter = '', forceFetch = false) {
-    if (forceFetch || loadedPublicBooks.length === 0) {
-      publicBooksListEl.innerHTML = '<p style="text-align:center; color:var(--muted);">Carregando obras aprovadas...</p>';
+    if (forceFetch) {
+      const cached = getPublicCache().filter(b => b && b.isPublic && getReviewStatus(b) === 'approved');
+      if (cached.length > 0 && loadedPublicBooks.length === 0) {
+        loadedPublicBooks = cached;
+      } else if (loadedPublicBooks.length === 0) {
+        publicBooksListEl.innerHTML = '<p style="text-align:center; color:var(--muted);">Carregando obras aprovadas...</p>';
+      }
       loadedPublicBooks = await fetchApprovedPublicBooks();
     }
 
