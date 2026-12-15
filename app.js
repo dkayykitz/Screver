@@ -141,7 +141,6 @@ function pickNewerBookVersion(a, b) {
   if (timeA > timeB) {
     return { ...b, ...a };
   }
-  // Em caso de empate de timestamp, prioriza status explícito aprovado/recusado sobre pendente
   const statusA = getReviewStatus(a);
   const statusB = getReviewStatus(b);
   if (statusB !== 'pending' && statusA === 'pending') {
@@ -299,14 +298,27 @@ async function syncAllBooksFromCloud() {
   }
 }
 
-async function fetchAllSubmissionsFromCloud() {
-  const localSubmissions = getBooks().filter(b => b && b.id && b.isPublic);
-  const cachedSubmissions = getPublicCache().filter(b => b && b.id && b.isPublic);
-  const baseUrl = getCloudUrl();
-
+function getKnownSubmissionsSnapshot() {
   const map = new Map();
-  cachedSubmissions.forEach(b => map.set(b.id, pickNewerBookVersion(map.get(b.id), b)));
+  getPublicCache().forEach(b => {
+    if (b && b.id && b.isPublic) {
+      map.set(b.id, pickNewerBookVersion(map.get(b.id), b));
+    }
+  });
+  getBooks().forEach(b => {
+    if (b && b.id && b.isPublic) {
+      map.set(b.id, pickNewerBookVersion(map.get(b.id), b));
+    }
+  });
+  return Array.from(map.values())
+    .sort((a, b) => Math.max(b.updatedAt || 0, b.reviewedAt || 0) - Math.max(a.updatedAt || 0, a.reviewedAt || 0));
+}
 
+async function fetchAllSubmissionsFromCloud() {
+  const map = new Map();
+  getKnownSubmissionsSnapshot().forEach(b => map.set(b.id, pickNewerBookVersion(map.get(b.id), b)));
+
+  const baseUrl = getCloudUrl();
   if (baseUrl) {
     try {
       const [pubRes, allBooksRes] = await Promise.all([
@@ -316,25 +328,35 @@ async function fetchAllSubmissionsFromCloud() {
 
       if (pubRes.ok) {
         const pubData = await pubRes.json();
-        const cloudPubList = pubData && typeof pubData === 'object'
-          ? Object.values(pubData).filter(b => b && b.id && b.isPublic)
-          : [];
-        cloudPubList.forEach(b => map.set(b.id, pickNewerBookVersion(map.get(b.id), b)));
+        if (pubData && typeof pubData === 'object') {
+          Object.values(pubData).forEach(b => {
+            if (b && b.id && b.isPublic) {
+              map.set(b.id, pickNewerBookVersion(map.get(b.id), b));
+            }
+          });
+        }
       }
 
       if (allBooksRes.ok) {
         const allBooksData = await allBooksRes.json();
-        const cloudPublicFromBooks = allBooksData && typeof allBooksData === 'object'
-          ? Object.values(allBooksData).filter(b => b && b.id && b.isPublic)
-          : [];
-        cloudPublicFromBooks.forEach(b => map.set(b.id, pickNewerBookVersion(map.get(b.id), b)));
+        if (allBooksData && typeof allBooksData === 'object') {
+          Object.values(allBooksData).forEach(b => {
+            if (b && b.id && b.isPublic) {
+              map.set(b.id, pickNewerBookVersion(map.get(b.id), b));
+            }
+          });
+        }
       }
     } catch {
-      // Usa cache e dados locais caso sem conexão
+      // Mantém snapshot local/cache se houver falha de rede
     }
   }
 
-  localSubmissions.forEach(b => map.set(b.id, pickNewerBookVersion(map.get(b.id), b)));
+  getBooks().forEach(b => {
+    if (b && b.id && b.isPublic) {
+      map.set(b.id, pickNewerBookVersion(map.get(b.id), b));
+    }
+  });
 
   const result = Array.from(map.values())
     .filter(b => b && b.id && b.isPublic)
@@ -402,7 +424,7 @@ if (document.getElementById('booksList')) {
   const refreshPublicBtn = document.getElementById('refreshPublicBtn');
 
   let activeTab = 'my';
-  let loadedPublicBooks = [];
+  let loadedPublicBooks = getKnownSubmissionsSnapshot().filter(b => getReviewStatus(b) === 'approved');
 
   const openModBtn = document.getElementById('openModBtn');
   const moderatorModal = document.getElementById('moderatorModal');
@@ -465,6 +487,17 @@ if (document.getElementById('booksList')) {
     saveBooks(localBooks);
   }
 
+  function upsertPublicCacheBook(updatedBook) {
+    const currentCache = getPublicCache();
+    const cacheIdx = currentCache.findIndex(b => b.id === updatedBook.id);
+    if (cacheIdx !== -1) {
+      currentCache[cacheIdx] = pickNewerBookVersion(currentCache[cacheIdx], updatedBook);
+    } else {
+      currentCache.unshift(updatedBook);
+    }
+    savePublicCache(currentCache);
+  }
+
   async function updateBookModerationStatus(targetBook, newStatus) {
     if (!isModeratorActive()) return;
 
@@ -478,23 +511,25 @@ if (document.getElementById('booksList')) {
     };
 
     upsertLocalBook(updatedBook);
-    const currentCache = getPublicCache();
-    const cacheIdx = currentCache.findIndex(b => b.id === updatedBook.id);
-    if (cacheIdx !== -1) {
-      currentCache[cacheIdx] = updatedBook;
+    upsertPublicCacheBook(updatedBook);
+
+    if (newStatus === 'approved') {
+      const idx = loadedPublicBooks.findIndex(b => b.id === updatedBook.id);
+      if (idx !== -1) {
+        loadedPublicBooks[idx] = updatedBook;
+      } else {
+        loadedPublicBooks.unshift(updatedBook);
+      }
     } else {
-      currentCache.unshift(updatedBook);
+      loadedPublicBooks = loadedPublicBooks.filter(b => b.id !== updatedBook.id);
     }
-    savePublicCache(currentCache);
 
     renderBooks(searchInput.value);
-
-    await syncBookToCloud(updatedBook);
-
     if (activeTab === 'public') {
-      loadedPublicBooks = await fetchApprovedPublicBooks();
       renderPublicBooks(searchInput.value, false);
     }
+
+    await syncBookToCloud(updatedBook);
   }
 
   function buildModeratorCard(book, allSubs) {
@@ -539,7 +574,8 @@ if (document.getElementById('booksList')) {
         reviewedAt: now,
         updatedAt: Math.max(now, (book.updatedAt || 0) + 1)
       };
-      const updatedCard = buildModeratorCard(nextBook, allSubs);
+      const nextSubs = allSubs.map(b => b.id === nextBook.id ? nextBook : b);
+      const updatedCard = buildModeratorCard(nextBook, nextSubs);
       item.replaceWith(updatedCard);
       await updateBookModerationStatus(nextBook, 'approved');
     });
@@ -555,7 +591,8 @@ if (document.getElementById('booksList')) {
         reviewedAt: now,
         updatedAt: Math.max(now, (book.updatedAt || 0) + 1)
       };
-      const updatedCard = buildModeratorCard(nextBook, allSubs);
+      const nextSubs = allSubs.map(b => b.id === nextBook.id ? nextBook : b);
+      const updatedCard = buildModeratorCard(nextBook, nextSubs);
       item.replaceWith(updatedCard);
       await updateBookModerationStatus(nextBook, 'rejected');
     });
@@ -569,13 +606,8 @@ if (document.getElementById('booksList')) {
       return;
     }
 
-    const cachedSubs = getPublicCache();
-    const localSubs = getBooks().filter(b => b && b.id && b.isPublic);
-    if (cachedSubs.length > 0 || localSubs.length > 0) {
-      const quickMap = new Map();
-      cachedSubs.forEach(b => b && b.id && quickMap.set(b.id, pickNewerBookVersion(quickMap.get(b.id), b)));
-      localSubs.forEach(b => b && b.id && quickMap.set(b.id, pickNewerBookVersion(quickMap.get(b.id), b)));
-      const initialList = Array.from(quickMap.values()).sort((a, b) => Math.max(b.updatedAt || 0, b.reviewedAt || 0) - Math.max(a.updatedAt || 0, a.reviewedAt || 0));
+    const initialList = getKnownSubmissionsSnapshot();
+    if (initialList.length > 0) {
       modPendingList.innerHTML = '';
       initialList.forEach(book => modPendingList.appendChild(buildModeratorCard(book, initialList)));
     } else {
@@ -696,22 +728,17 @@ if (document.getElementById('booksList')) {
     });
   }
 
-  async function renderPublicBooks(filter = '', forceFetch = false) {
-    if (forceFetch) {
-      const cached = getPublicCache().filter(b => b && b.isPublic && getReviewStatus(b) === 'approved');
-      if (cached.length > 0 && loadedPublicBooks.length === 0) {
-        loadedPublicBooks = cached;
-      } else if (loadedPublicBooks.length === 0) {
-        publicBooksListEl.innerHTML = '<p style="text-align:center; color:var(--muted);">Carregando obras aprovadas...</p>';
-      }
-      loadedPublicBooks = await fetchApprovedPublicBooks();
-    }
-
+  function paintPublicBooksList(booksArray, filter = '') {
     const q = filter.toLowerCase();
-    const filtered = loadedPublicBooks.filter(b =>
-      b.title.toLowerCase().includes(q) ||
-      (b.description || '').toLowerCase().includes(q) ||
-      (b.author || '').toLowerCase().includes(q)
+    const filtered = (booksArray || []).filter(b =>
+      b &&
+      b.isPublic &&
+      getReviewStatus(b) === 'approved' &&
+      (
+        b.title.toLowerCase().includes(q) ||
+        (b.description || '').toLowerCase().includes(q) ||
+        (b.author || '').toLowerCase().includes(q)
+      )
     );
 
     publicBooksListEl.innerHTML = '';
@@ -752,6 +779,27 @@ if (document.getElementById('booksList')) {
 
       publicBooksListEl.appendChild(card);
     });
+  }
+
+  async function renderPublicBooks(filter = '', forceFetch = false) {
+    const instantApproved = getKnownSubmissionsSnapshot().filter(b => getReviewStatus(b) === 'approved');
+    if (instantApproved.length > 0) {
+      loadedPublicBooks = instantApproved;
+      paintPublicBooksList(loadedPublicBooks, filter);
+    } else if (loadedPublicBooks.length > 0) {
+      paintPublicBooksList(loadedPublicBooks, filter);
+    } else if (forceFetch) {
+      publicEmptyStateEl.classList.add('hidden');
+      publicBooksListEl.innerHTML = '<p style="text-align:center; color:var(--muted);">Carregando obras aprovadas...</p>';
+    }
+
+    if (forceFetch) {
+      const freshApproved = await fetchApprovedPublicBooks();
+      if (freshApproved.length > 0 || loadedPublicBooks.length === 0) {
+        loadedPublicBooks = freshApproved;
+      }
+      paintPublicBooksList(loadedPublicBooks, searchInput.value);
+    }
   }
 
   tabMyBooks.addEventListener('click', () => {
@@ -883,6 +931,9 @@ if (document.getElementById('booksList')) {
     }
 
     saveBooks(books);
+    if (savedBook && savedBook.isPublic) {
+      upsertPublicCacheBook(savedBook);
+    }
     closeBookModal();
     renderBooks(searchInput.value);
 
@@ -895,7 +946,7 @@ if (document.getElementById('booksList')) {
     if (activeTab === 'my') {
       renderBooks(searchInput.value);
     } else {
-      renderPublicBooks(searchInput.value, false);
+      paintPublicBooksList(loadedPublicBooks, searchInput.value);
     }
   });
 
@@ -1057,6 +1108,14 @@ if (document.getElementById('booksList')) {
   renderBooks();
   syncAllBooksFromCloud().then(() => {
     renderBooks(searchInput.value);
+    fetchApprovedPublicBooks().then(approved => {
+      if (approved.length > 0) {
+        loadedPublicBooks = approved;
+        if (activeTab === 'public') {
+          paintPublicBooksList(loadedPublicBooks, searchInput.value);
+        }
+      }
+    });
   });
   startScheduleWatcher();
 }
