@@ -3,6 +3,7 @@ const SCHEDULE_KEY = 'meu_estudio_horarios_v1';
 const STYLE_KEY = 'meu_estudio_estilo_v1';
 const CLOUD_URL_KEY = 'meu_estudio_firebase_url_v1';
 const PUBLIC_CACHE_KEY = 'meu_estudio_public_cache_v1';
+const APPROVED_IDS_KEY = 'meu_estudio_approved_ids_v1';
 const MOD_ACTIVE_KEY = 'meu_estudio_mod_ativo_v1';
 const MOD_PIN_KEY = 'meu_estudio_mod_pin_v1';
 
@@ -122,12 +123,36 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;');
 }
 
+function getApprovedIdsSet() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(APPROVED_IDS_KEY)) || [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function setBookApprovedId(bookId, approved) {
+  if (!bookId) return;
+  const set = getApprovedIdsSet();
+  if (approved) {
+    set.add(bookId);
+  } else {
+    set.delete(bookId);
+  }
+  localStorage.setItem(APPROVED_IDS_KEY, JSON.stringify(Array.from(set)));
+}
+
 function getReviewStatus(book) {
-  if (!book || !book.isPublic) return 'private';
-  if (book.reviewStatus === 'approved' || book.reviewStatus === 'rejected') {
+  if (!book) return 'private';
+  if (book.reviewStatus === 'approved' || book.reviewStatus === 'rejected' || book.reviewStatus === 'pending') {
+    if (book.reviewStatus === 'pending' && getApprovedIdsSet().has(book.id)) {
+      return 'approved';
+    }
     return book.reviewStatus;
   }
-  return 'pending';
+  if (getApprovedIdsSet().has(book.id)) return 'approved';
+  return book.isPublic ? 'pending' : 'private';
 }
 
 function pickNewerBookVersion(a, b) {
@@ -135,16 +160,28 @@ function pickNewerBookVersion(a, b) {
   if (!b) return a;
   const timeA = Math.max(a.updatedAt || 0, a.reviewedAt || 0);
   const timeB = Math.max(b.updatedAt || 0, b.reviewedAt || 0);
-  if (timeB > timeA) {
-    return { ...a, ...b };
-  }
-  if (timeA > timeB) {
-    return { ...b, ...a };
-  }
   const statusA = getReviewStatus(a);
   const statusB = getReviewStatus(b);
-  if (statusB !== 'pending' && statusA === 'pending') {
-    return { ...a, ...b };
+
+  if (timeB > timeA) {
+    const merged = { ...a, ...b };
+    if (statusA === 'approved' && (b.reviewedAt || 0) < (a.reviewedAt || 0) && b.reviewStatus === 'pending') {
+      merged.reviewStatus = 'approved';
+    }
+    return merged;
+  }
+  if (timeA > timeB) {
+    const merged = { ...b, ...a };
+    if (statusB === 'approved' && (a.reviewedAt || 0) < (b.reviewedAt || 0) && a.reviewStatus === 'pending') {
+      merged.reviewStatus = 'approved';
+    }
+    return merged;
+  }
+  if (statusB === 'approved' && statusA !== 'rejected') {
+    return { ...a, ...b, reviewStatus: 'approved' };
+  }
+  if (statusA === 'approved' && statusB !== 'rejected') {
+    return { ...b, ...a, reviewStatus: 'approved' };
   }
   return { ...b, ...a };
 }
@@ -510,6 +547,7 @@ if (document.getElementById('booksList')) {
       updatedAt: Math.max(now, (targetBook.updatedAt || 0) + 1)
     };
 
+    setBookApprovedId(updatedBook.id, newStatus === 'approved');
     upsertLocalBook(updatedBook);
     upsertPublicCacheBook(updatedBook);
 
@@ -782,21 +820,22 @@ if (document.getElementById('booksList')) {
   }
 
   async function renderPublicBooks(filter = '', forceFetch = false) {
-    const instantApproved = getKnownSubmissionsSnapshot().filter(b => getReviewStatus(b) === 'approved');
+    const instantApproved = getKnownSubmissionsSnapshot().filter(b => b.isPublic && getReviewStatus(b) === 'approved');
     if (instantApproved.length > 0) {
       loadedPublicBooks = instantApproved;
       paintPublicBooksList(loadedPublicBooks, filter);
     } else if (loadedPublicBooks.length > 0) {
       paintPublicBooksList(loadedPublicBooks, filter);
-    } else if (forceFetch) {
-      publicEmptyStateEl.classList.add('hidden');
-      publicBooksListEl.innerHTML = '<p style="text-align:center; color:var(--muted);">Carregando obras aprovadas...</p>';
+    } else {
+      paintPublicBooksList([], filter);
     }
 
     if (forceFetch) {
       const freshApproved = await fetchApprovedPublicBooks();
-      if (freshApproved.length > 0 || loadedPublicBooks.length === 0) {
+      if (freshApproved.length > 0) {
         loadedPublicBooks = freshApproved;
+      } else if (instantApproved.length > 0) {
+        loadedPublicBooks = instantApproved;
       }
       paintPublicBooksList(loadedPublicBooks, searchInput.value);
     }
